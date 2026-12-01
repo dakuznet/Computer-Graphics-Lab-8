@@ -25,6 +25,9 @@ class App:
         self.base_radius = 1.0
         self.proj_mode = tk.StringVar(value=prj.AXONOMETRIC)
         self.persp_distance = 8.0
+        self.second_poly = None
+        self.extra_objects = []
+        self.zbuf_var = tk.BooleanVar(value=False)
 
         self._build_ui()
         self._load_polyhedron(self.combo.get())
@@ -95,11 +98,18 @@ class App:
                            bg="#f4f4f4", anchor="w",
                            command=lambda m=m: self._set_projection(m)
                            ).pack(fill=tk.X, padx=14)
+            
         section("Лаб. 8 · Пункт 1 — Нелицевые грани")
         self.culling_var = tk.BooleanVar(value=False)  # По умолчанию выключено
         tk.Checkbutton(left, text="Отсекать нелицевые грани", 
                        variable=self.culling_var, bg="#f4f4f4", anchor="w",
                        command=self._render).pack(fill=tk.X, padx=14)
+
+        section("Лаб. 8 · Пункт 2 — Z-буфер")
+        tk.Checkbutton(left, text="Использовать Z-буфер", 
+                       variable=self.zbuf_var, bg="#f4f4f4", anchor="w",
+                       command=self._render).pack(fill=tk.X, padx=14)
+        btn("Добавить 2-й куб (перекрытие)", self._add_overlap_cube)
         
         # ── Пункт 3: Отражения ──
         section("Лаб. 6 · Пункт 3 — Отражения")
@@ -208,6 +218,53 @@ class App:
         self.log("Модель сброшена к исходной.")
         self._render()
 
+    def _add_overlap_cube(self):
+        """Добавляет еще один трансформированный куб для демонстрации перекрытий"""
+        from polyhedra import hexahedron
+        import random
+        
+        poly = hexahedron()
+        
+        # Используем СЛУЧАЙНЫЕ значения, которые ты объявил, но забыл применить
+        dx = random.uniform(-1.5, 1.5)
+        dy = random.uniform(-1.0, 1.0)
+        dz = random.uniform(-1.0, 1.0)
+        angle = random.uniform(0, 360)
+        
+        M_shift = m3d.Matrix4.translation(dx, dy, dz)
+        M_rot = m3d.Matrix4.rotation_y(math.radians(angle))
+        M_final = M_shift @ M_rot
+        
+        new_poly = poly.copy()
+        new_poly.transform(M_final)
+        new_poly.name = f"Overlap Cube #{len(self.extra_objects) + 1}"
+        
+        self.extra_objects.append(new_poly)
+        self.log(f"Добавлен куб #{len(self.extra_objects)} (pos: {dx:.1f}, {dy:.1f}, {dz:.1f})")
+        self._render()
+
+    def _rasterize_triangle_zbuf(self, v1, v2, v3, color, z_buffer, color_buffer, w, h):
+        min_x = max(0, min(v1[0], v2[0], v3[0]))
+        max_x = min(w - 1, max(v1[0], v2[0], v3[0]))
+        min_y = max(0, min(v1[1], v2[1], v3[1]))
+        max_y = min(h - 1, max(v1[1], v2[1], v3[1]))
+        
+        for y in range(min_y, max_y + 1):
+            for x in range(min_x, max_x + 1):
+                w1, w2, w3 = self._barycentric_coords(x, y, v1, v2, v3)
+                if w1 >= 0 and w2 >= 0 and w3 >= 0:
+                    z = w1*v1[2] + w2*v2[2] + w3*v3[2]
+                    if z > z_buffer[y, x]:
+                        z_buffer[y, x] = z
+                        color_buffer[y, x] = color
+
+    def _barycentric_coords(self, x, y, v1, v2, v3):
+        denom = (v2[1]-v3[1])*(v1[0]-v3[0]) + (v3[0]-v2[0])*(v1[1]-v3[1])
+        if abs(denom) < 1e-6: return -1, -1, -1
+        w1 = ((v2[1]-v3[1])*(x-v3[0]) + (v3[0]-v2[0])*(y-v3[1])) / denom
+        w2 = ((v3[1]-v1[1])*(x-v3[0]) + (v1[0]-v3[0])*(y-v3[1])) / denom
+        return w1, w2, 1.0 - w1 - w2
+
     # ──────────────────────────── Пункт 2 ────────────────────────────
     def _tr_translate(self):
         vals = []
@@ -279,37 +336,90 @@ class App:
     # ──────────────────────────── Рендер ────────────────────────────
     def _render(self, _event=None):
         self.canvas.delete("all")
-        if self.poly is None:
-            return
+        if self.poly is None: return
 
         cw = max(self.canvas.winfo_width(), 100)
         ch = max(self.canvas.winfo_height(), 100)
         cx, cy = cw / 2, ch / 2
-        scale = min(cw, ch) / (3.2 * max(self.base_radius, 1e-6))
-
-        mode = self.proj_mode.get()
         
+        # 1. Формируем список объектов ДО расчета масштаба
+        objects = [self.poly] + self.extra_objects
+        if hasattr(self, 'second_poly') and self.second_poly:
+            objects.append(self.second_poly)
+
+        # 2. Адаптивный расчет масштаба (чтобы октаэдр не вылезал)
+        mode = self.proj_mode.get()
+        all_proj = []
+        for poly in objects:
+            for p in poly.vertices:
+                proj = prj.project(p, mode, self.persp_distance)
+                all_proj.append((proj[0], proj[1]))
+        
+        if all_proj:
+            xs = [p[0] for p in all_proj]
+            ys = [p[1] for p in all_proj]
+            width = max(xs) - min(xs)
+            height = max(ys) - min(ys)
+            max_dim = max(width, height, 1e-6)
+            scale = min(cw, ch) / (1.8 * max_dim)
+        else:
+            scale = min(cw, ch) / (3.2 * max(self.base_radius, 1e-6))
+
         vm = prj.view_matrix()
         view_dir = np.array([-vm[2][0], -vm[2][1], -vm[2][2]]) 
 
-        faces = []
-        for face in self.poly.faces:
-            # === ЗОНА ОТСЕЧЕНИЯ НЕЛИЦЕВЫХ ГРАНЕЙ ===
-            if self.culling_var.get():
-                if self.poly.is_back_face(face, view_dir):
-                    continue
+        # === РЕЖИМ Z-БУФЕРА (Лаб. 8 Пункт 2) ===
+        if self.zbuf_var.get():
+            from PIL import Image, ImageTk
+            
+            z_buffer = np.full((ch, cw), -np.inf, dtype=np.float32)
+            color_buffer = np.full((ch, cw, 3), 255, dtype=np.uint8) # Белый фон
+            face_color = np.array([180, 180, 200], dtype=np.uint8)   # Серый цвет
 
-            pts = face.points(self.poly.vertices)
-            proj = [prj.project(p, mode, self.persp_distance) for p in pts]
-            depth = sum(q[2] for q in proj) / len(proj)
-            screen = [(cx + q[0] * scale, cy + q[1] * scale) for q in proj]
-            faces.append((depth, screen))
+            for poly in objects:
+                for face in poly.faces:
+                    if self.culling_var.get():
+                        if poly.is_back_face(face, view_dir): continue
+                    
+                    pts = face.points(poly.vertices)
+                    screen_pts = []
+                    for p in pts:
+                        proj = prj.project(p, mode, self.persp_distance)
+                        sx = int(round(cx + proj[0] * scale))
+                        sy = int(round(cy + proj[1] * scale))
+                        z = proj[2]
+                        screen_pts.append((sx, sy, z))
+                    
+                    for i in range(1, len(screen_pts) - 1):
+                        self._rasterize_triangle_zbuf(
+                            screen_pts[0], screen_pts[i], screen_pts[i+1],
+                            face_color, z_buffer, color_buffer, cw, ch
+                        )
+
+            img = Image.fromarray(color_buffer, 'RGB')
+            photo = ImageTk.PhotoImage(img)
+            self.canvas.create_image(0, 0, anchor="nw", image=photo)
+            self.canvas.image = photo
+            return
+
+        # === СТАРЫЙ РЕЖИМ (Алгоритм художника) ===
+        faces = []
+        for poly in objects:
+            for face in poly.faces:
+                if self.culling_var.get():
+                    if poly.is_back_face(face, view_dir): continue
+                
+                pts = face.points(poly.vertices)
+                proj = [prj.project(p, mode, self.persp_distance) for p in pts]
+                depth = sum(q[2] for q in proj) / len(proj)
+                screen = [(cx + q[0] * scale, cy + q[1] * scale) for q in proj]
+                faces.append((depth, screen))
 
         faces.sort(key=lambda f: -f[0])
-
         depths = [f[0] for f in faces]
         dmin, dmax = min(depths), max(depths)
         span = (dmax - dmin) or 1.0
+        
         for depth, screen in faces:
             t = (depth - dmin) / span
             coords = [c for pt in screen for c in pt]
