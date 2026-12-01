@@ -14,6 +14,8 @@ import revolution
 import surface
 import camera
 
+PALETTE = [(190, 190, 210), (210, 120, 120), (120, 180, 130),
+           (130, 150, 210), (215, 180, 110)]
 
 class App:
     def __init__(self, root: tk.Tk):
@@ -257,7 +259,7 @@ class App:
                 w1, w2, w3 = self._barycentric_coords(x, y, v1, v2, v3)
                 if w1 >= 0 and w2 >= 0 and w3 >= 0:
                     z = w1*v1[2] + w2*v2[2] + w3*v3[2]
-                    if z > z_buffer[y, x]:
+                    if z < z_buffer[y, x]:
                         z_buffer[y, x] = z
                         color_buffer[y, x] = color
 
@@ -380,29 +382,36 @@ class App:
         if self.zbuf_var.get():
             from PIL import Image, ImageTk
             
-            z_buffer = np.full((ch, cw), -np.inf, dtype=np.float32)
-            color_buffer = np.full((ch, cw, 3), 255, dtype=np.uint8) # Белый фон
-            face_color = np.array([180, 180, 200], dtype=np.uint8)   # Серый цвет
+            z_buffer = np.full((ch, cw), np.inf, dtype=np.float32)   # ближе побеждает
+            color_buffer = np.full((ch, cw, 3), 255, dtype=np.uint8)
 
-            for poly in objects:
+            light = np.array([0.35, 0.35, 0.87])
+            light = light / np.linalg.norm(light)
+
+            for oi, poly in enumerate(objects):
+                base = np.array(PALETTE[oi % len(PALETTE)], dtype=np.float32)
                 for face in poly.faces:
                     if self.culling_var.get():
-                        if poly.is_back_face(face, view_dir): continue
-                    
+                        if poly.is_back_face(face, view_dir):
+                            continue
+
+                    # затенение: яркость по нормали грани
+                    n = poly.outward_normal(face)
+                    lam = abs(float(n @ light))
+                    color = np.clip(base * (0.45 + 0.55 * lam), 0, 255).astype(np.uint8)
+
                     pts = face.points(poly.vertices)
                     screen_pts = []
                     for p in pts:
                         proj = prj.project(p, mode, self.persp_distance)
-                        sx = int(round(cx + proj[0] * scale))
-                        sy = int(round(cy + proj[1] * scale))
-                        z = proj[2]
-                        screen_pts.append((sx, sy, z))
-                    
+                        screen_pts.append((int(round(cx + proj[0] * scale)),
+                                           int(round(cy + proj[1] * scale)),
+                                           proj[2]))
+
                     for i in range(1, len(screen_pts) - 1):
                         self._rasterize_triangle_zbuf(
-                            screen_pts[0], screen_pts[i], screen_pts[i+1],
-                            face_color, z_buffer, color_buffer, cw, ch
-                        )
+                            screen_pts[0], screen_pts[i], screen_pts[i + 1],
+                            color, z_buffer, color_buffer, cw, ch)
 
             img = Image.fromarray(color_buffer, 'RGB')
             photo = ImageTk.PhotoImage(img)

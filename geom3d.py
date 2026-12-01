@@ -96,6 +96,16 @@ class Polyhedron:
         return max(np.hypot(np.hypot(v.x - c.x, v.y - c.y), v.z - c.z)
                    for v in self.vertices)
 
-    def is_back_face(self, face: Face, view_dir: np.ndarray) -> bool:
+    def outward_normal(self, face: "Face") -> np.ndarray:
+        """Нормаль грани, гарантированно повёрнутая наружу (для выпуклых тел)."""
         n = face.normal(self.vertices)
-        return np.dot(n, view_dir) < 0
+        c = face.centroid(self.vertices)
+        ctr = self.center()
+        v = np.array([c.x - ctr.x, c.y - ctr.y, c.z - ctr.z])
+        if float(n @ v) < 0:
+            n = -n
+        return n
+
+    def is_back_face(self, face: "Face", view_dir_to_camera: np.ndarray) -> bool:
+        """Грань задняя, если её наружная нормаль смотрит от камеры."""
+        return float(self.outward_normal(face) @ view_dir_to_camera) <= 0
