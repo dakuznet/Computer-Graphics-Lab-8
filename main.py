@@ -12,12 +12,13 @@ import rotations
 import obj_io
 import revolution
 import surface
+import camera
 
 
 class App:
     def __init__(self, root: tk.Tk):
         self.root = root
-        root.title("Лаб. 7")
+        root.title("Лаб. 8")
         root.geometry("1150x720")
 
         self.base_poly = None
@@ -130,6 +131,7 @@ class App:
         self.rotation_panel = rotations.RotationPanel(self, left)
         self.revolution_panel = revolution.RevolutionPanel(self, left)
         self.surface_panel = surface.SurfacePanel(self, left)
+        self.camera_panel = camera.CameraPanel(self, left)   # Лаб. 8 · Пункт 3
 
         # ── Журнал ──
         section("Журнал")
@@ -137,15 +139,16 @@ class App:
                                wrap="word", font=("Consolas", 9))
         self.log_box.pack(fill="both", expand=True, padx=8, pady=4)
 
+        # ── Строка статуса (пакуем до холста, иначе холст не растягивается) ──
+        self.status = tk.StringVar(value="Готово.")
+        tk.Label(self.root, textvariable=self.status, anchor="w",
+                 bg="#e0e0e0", font=("Arial", 10)).pack(side=tk.BOTTOM, fill="x")
+
         # ── Холст ──
         self.canvas = tk.Canvas(self.root, bg="white",
                                 highlightthickness=1, highlightbackground="#aaa")
         self.canvas.pack(side=tk.RIGHT, fill="both", expand=True)
         self.canvas.bind("<Configure>", self._render)
-
-        self.status = tk.StringVar(value="Готово.")
-        tk.Label(self.root, textvariable=self.status, anchor="w",
-                 bg="#e0e0e0", font=("Arial", 10)).pack(side=tk.BOTTOM, fill="x")
 
     # ──────────────────────────── Журнал ────────────────────────────
     def log(self, msg: str):
@@ -346,6 +349,11 @@ class App:
         objects = [self.poly] + self.extra_objects
         if hasattr(self, 'second_poly') and self.second_poly:
             objects.append(self.second_poly)
+
+        # Лаб. 8 · Пункт 3: вид с камеры рисует свой модуль
+        if self.camera_panel.active():
+            self.camera_panel.render(objects)
+            return
 
         # 2. Адаптивный расчет масштаба (чтобы октаэдр не вылезал)
         mode = self.proj_mode.get()
